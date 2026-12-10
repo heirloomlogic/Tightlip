@@ -1,44 +1,66 @@
 # Obfuscation and Threat Model
 
-What the XOR encoding actually protects against, and what it doesn't.
+What Tightlip's per-secret obfuscation protects against, why AI-assisted decompilers still defeat any client-embedded secret, and what to use instead for high-value credentials.
 
 ## Overview
 
-The generated `Secrets` enum stores each value as XOR-encoded bytes, decoded on first access:
+The generated `Secrets` enum emits each value as an `@inline(__always)` computed `static var` getter that reconstructs UTF-8 bytes from packed `UInt64` words using its own SplitMix64 keystream and word transform:
 
 ```swift
 nonisolated enum Secrets {
-    static let appAPIKey: Swift.String = Self.decode("4qO9...")
-
-    private static let salt: [Swift.UInt8] = [0x12, 0x34, /* ...32 bytes... */]
-    private static func decode(_ encoded: Swift.String) -> Swift.String { /* base64 + XOR */ }
+    @inline(__always)
+    static var appAPIKey: Swift.String {
+        /* per-secret Hasher barrier + SplitMix64 keystream + word unmasking */
+    }
 }
 ```
 
-Call sites see plain `String`. The encoded literal is what the compiler stores in the binary.
+Call sites see plain `String` (`Secrets.appAPIKey`). Every standard-library symbol is qualified with `Swift.` (`Swift.String`, `Swift.UInt64`, `Swift.Hasher`, `Swift.UTF8`), with no `Foundation` import, no `fatalError` strings, no shared salt table, and no centralized `decode(_:)` function.
 
 ## What Obfuscation Buys You
 
-**`strings` resistance.** Running `strings MyApp.app/Contents/MacOS/MyApp` (or its iOS equivalent) won't surface your API keys. The bytes on disk are XOR-encoded against a 32-byte salt; without running the `decode` function you only see ciphertext.
+- **`strings` and scanner resistance.** Running `strings`, regex key-hunters, or Base64 entropy scanners on the shipped binary will not surface your secrets or self-identifying `"Tightlip"` / `fatalError` / `Tightlip.swift` beacon strings in `__TEXT,__cstring`.
+- **No single decoder hub.** Each property carries its own parameters, word transform variant, and inline reconstruction loop rather than funneling every secret in the app through one shared `decode(_:)` function and one contiguous salt array in `__DATA_CONST,__const`.
+- **No keystream reuse across or within secrets.** Each property derives an independent 64-bit keystream for its full byte length from a domain-separated SHA-256 expansion of the build-time master seed and property name. Knowing one secret (such as a base URL) reveals nothing about any other secret in the enum.
+- **No permanent global plaintext table.** Computed `static var` properties construct the `String` on demand instead of pinning every accessed secret in adjacent `__DATA,__common` globals for the lifetime of the process. (Once returned to app code or an SDK, however, Tightlip cannot control how long the caller retains that `String`.)
 
-This blocks the laziest class of secret extraction: someone unzipping a shipped binary and grepping for keys.
+## What It Doesn't Buy You (AI-Assisted Decompiling)
 
-## What It Doesn't Buy You
+**No client-side obfuscation can stop a targeted AI decompiler.** Tool-connected LLM agents driving Ghidra, IDA Pro, Binary Ninja, or Swift-aware decompilers (as well as dynamic instrumentation like Frida or an HTTPS proxy) can find an SDK initialization call (`RevenueCat.configure`, `URLRequest` headers, etc.), trace its argument backward in the decompiled CFG, and emulate or execute the local word arithmetic statically — without needing manual reverse-engineering expertise or a debugger.
 
-A determined attacker with the binary and a debugger can recover any compile-time constant from any app — yours included. Setting a breakpoint after `decode` runs, or simply running the binary and reading process memory, defeats this in seconds.
+> "The obfuscated `static var` getters are a **defense against automated static scanners, `strings` extraction, single-hub bulk dumping, and cross-secret keystream crib-dragging** — **not encryption**. **Never put high-value or privileged credentials in a client binary.**" — `SECURITY.md`
 
-> "The XOR-encoded literal output is a **defense against `strings`-style trivial extraction** from the shipped binary, not encryption. A determined attacker with the binary and a debugger can recover any secret embedded in any app — Tightlip is not, and cannot be, a substitute for a secret-management service for high-value credentials. Treat the generated `Secrets` enum the same way you would treat any compile-time constant in your binary." — `SECURITY.md`
+### What Belongs in Tightlip vs. What Never Should
 
-The build directory is exposed too. The generated file sits in the plugin work directory with every value in reversible form, and beside it `forwarded-environment` holds the plaintext values of every section's declared variables that were set in the build environment (the plugin writes it with 0600 permissions, and can't know which section the tool will select). Treat the build directory — `.build`, DerivedData, and any CI cache of either — as secret-bearing.
+| Credential type | Safe in Tightlip? | Why / Architectural alternative |
+|---|---|---|
+| Public or client-scoped SDK keys (RevenueCat public key, Sentry DSN, PostHog/TelemetryDeck app ID, public Firebase config) | **Yes** | Designed to ship in mobile apps; Tightlip keeps them out of git and strips trivial static scanners. |
+| App environment / feature URLs (`staging` vs. `production` endpoints) | **Yes** | Not secrets, though Tightlip keeps them clean per build environment. |
+| Request signing / app-authenticity keys (static HMAC signing keys) | **No** | An AI agent extracts static signing keys and forges signatures offline forever. Use **Apple App Attest (`DCAppAttestService`) / DeviceCheck** backed by the Secure Enclave. |
+| Paid or privileged API keys (OpenAI, Anthropic, Stripe `sk_live_`, AWS `AKIA`, GitHub PATs, Supabase `service_role`) | **No** | Compromised keys let attackers bill your account or read all user data. Put them behind a **Backend-for-Frontend (BFF) / Edge Proxy** (Cloudflare Workers, Cloud Run, etc.). |
+| Private keys / asymmetric signing certificates / DB passwords | **No** | Mint **short-lived, narrowly scoped tokens** after user auth or keep keys strictly server-side; store device-local keys in the **Keychain / Secure Enclave**. |
 
-If a credential is high-value enough that compromise is a meaningful threat, fetch it from a secret-management service at runtime. Don't ship it in the binary at all.
+## Release Build Hardening
+
+Obfuscated machine code still benefits from stripping symbols and metadata in Release builds:
+
+- **Link `Secrets` modules statically.** Never ship an `access: public` secrets target as a standalone dynamic `.framework` or `.dylib`, which exports every property getter by name in the Mach-O symbol table (see <doc:SharingAcrossModules>).
+- **Xcode Release build settings** on the final app target:
+  - `DEAD_CODE_STRIPPING = YES`
+  - `STRIP_INSTALLED_PRODUCT = YES`
+  - `STRIP_STYLE = all` (on the main executable)
+  - `SWIFT_REFLECTION_METADATA_LEVEL = none` (when your app does not rely on `Mirror` reflection)
+- **SwiftPM macOS / CLI executables:** `swift build -c release` leaves symbols intact by default; run `strip` on the built executable before distribution.
+
+The build directory also holds secrets during compilation: `Tightlip.swift` contains reversible obfuscated code, and `forwarded-environment` (`0600`) holds plaintext environment variables forwarded by the plugin. Treat `.build`, `DerivedData`, and any CI cache of either as secret-bearing.
 
 The full threat model — including in-scope and out-of-scope security issues — lives in [`SECURITY.md`](https://github.com/heirloomlogic/Tightlip/blob/main/SECURITY.md).
 
 ## Why Determinism Matters
 
-The salt is derived deterministically from the resolved values. Identical inputs produce byte-identical generated files. Without this, every build would write a different file and force a downstream recompile even when no actual secret changed. That would slow every incremental build. The tool also skips the write when the contents haven't changed, so the file's timestamp stays put.
+The build-time master seed is derived deterministically from the sorted name/value pairs and never emitted into generated code. Identical inputs produce byte-identical generated files. Without this, every build would write a different file and force a downstream recompile even when no secret changed. The tool also skips the write when the file on disk already matches, keeping its modification timestamp intact.
 
 ## See Also
 
+- <doc:SharingAcrossModules>
 - <doc:EnvironmentSourcing>

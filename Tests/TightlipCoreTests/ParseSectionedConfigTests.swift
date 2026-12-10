@@ -193,7 +193,7 @@ struct ParseSectionedConfigTests {
     }
 
     @Test func generatedHelperNameAsSecretNameInSectionIsError() {
-        let text = "staging:\n  decode: STAGING_DECODE"
+        let text = "staging:\n  Swift: STAGING_SWIFT"
         expectParseError(text, line: 2, reasonContains: "reserved")
     }
 

@@ -4,9 +4,11 @@ import TightlipCore
 
 @Suite("renderSecretsEnum")
 struct RenderSecretsEnumTests {
-    @Test func rendersSingleSecretAsObfuscatedDecodeCall() {
+    @Test func rendersSingleSecretAsComputedObfuscatedProperty() {
         let out = renderSecretsEnum([(name: "revenueCatAPIKey", value: "abc")])
-        #expect(out.contains("static let revenueCatAPIKey: Swift.String = Self.decode(\""))
+        #expect(out.contains("static var revenueCatAPIKey: Swift.String {"))
+        #expect(out.contains("@inline(__always)"))
+        #expect(!out.contains("static let"))
     }
 
     @Test func sortsSecretsAlphabetically() {
@@ -16,9 +18,9 @@ struct RenderSecretsEnumTests {
             (name: "mu", value: "m"),
         ])
         guard
-            let alphaIdx = out.range(of: "static let alpha:"),
-            let muIdx = out.range(of: "static let mu:"),
-            let zetaIdx = out.range(of: "static let zeta:")
+            let alphaIdx = out.range(of: "static var alpha:"),
+            let muIdx = out.range(of: "static var mu:"),
+            let zetaIdx = out.range(of: "static var zeta:")
         else {
             Issue.record("expected all three property declarations")
             return
@@ -29,9 +31,9 @@ struct RenderSecretsEnumTests {
 
     @Test func rendersEmptyEnumWhenNoSecrets() {
         let out = renderSecretsEnum([])
-        #expect(!out.contains("Self.decode("))
-        #expect(out.contains("private static let salt:"))
-        #expect(out.contains("private static func decode("))
+        #expect(out.contains("nonisolated enum Secrets {}"))
+        #expect(!out.contains("salt"))
+        #expect(!out.contains("decode("))
     }
 
     @Test func headerCommentsArePresent() {
@@ -43,9 +45,20 @@ struct RenderSecretsEnumTests {
             ))
     }
 
-    @Test func importsFoundationForData() {
+    @Test func omitsFoundationBeaconsAndCentralDecoder() {
         let out = renderSecretsEnum([(name: "k", value: "v")])
-        #expect(out.contains("import Foundation"))
+        let codeLines =
+            out
+            .split(separator: "\n", omittingEmptySubsequences: false)
+            .filter { !$0.hasPrefix("//") }
+            .joined(separator: "\n")
+        #expect(!codeLines.contains("import Foundation"))
+        #expect(!codeLines.contains("fatalError"))
+        #expect(!codeLines.contains("base64Encoded"))
+        #expect(!codeLines.contains("Tightlip"))
+        #expect(!codeLines.contains("corrupt"))
+        #expect(!codeLines.contains("private static let salt"))
+        #expect(!codeLines.contains("private static func decode"))
     }
 
     @Test func includesEnvironmentAnnotationWhenProvided() {
@@ -58,32 +71,16 @@ struct RenderSecretsEnumTests {
         #expect(!out.contains("// Environment:"))
     }
 
-    @Test func saltArrayHas32Bytes() {
-        let out = renderSecretsEnum([(name: "k", value: "v")])
-        guard let saltLine = out.split(separator: "\n").first(where: { $0.contains("private static let salt:") }) else {
-            Issue.record("expected salt line")
-            return
-        }
-        let hexCount = saltLine.components(separatedBy: "0x").count - 1
-        #expect(hexCount == 32)
-    }
-
-    @Test func decodeShimQualifiesLibrarySymbols() {
-        // A consumer type named `Data` or `UTF8` in the same module must not capture
-        // the shim's references; every library symbol is spelled module-qualified.
-        let out = renderSecretsEnum([(name: "k", value: "v")])
-        #expect(out.contains("private static func decode(_ encoded: Swift.String) -> Swift.String"))
-        #expect(out.contains("Foundation.Data(base64Encoded: encoded)"))
+    @Test func generatedCodeQualifiesStandardLibrarySymbols() {
+        // A consumer type named `Hasher`, `UInt64`, `UInt8`, `Int64`, or `UTF8` must
+        // not capture generated references; every standard-library symbol is qualified.
+        let out = renderSecretsEnum([(name: "k", value: "value")])
+        #expect(out.contains("Swift.String"))
+        #expect(out.contains("Swift.Hasher()"))
+        #expect(out.contains("Swift.UInt64"))
+        #expect(out.contains("Swift.Int64"))
+        #expect(out.contains("Swift.UInt8"))
         #expect(out.contains("Swift.String(decoding: bytes, as: Swift.UTF8.self)"))
-        #expect(out.contains("Swift.fatalError("))
-    }
-
-    @Test func decodeTrapsInsteadOfReturningEmptyString() {
-        // A base64 failure can only mean a corrupted generated file. Returning
-        // "" would hand the app a silently-empty API key at runtime.
-        let out = renderSecretsEnum([(name: "k", value: "v")])
-        #expect(out.contains("fatalError("))
-        #expect(!out.contains("return \"\""))
     }
 }
 
@@ -95,7 +92,7 @@ struct RenderSecretsEnumAccessTests {
         let explicit = renderSecretsEnum(Self.secrets, environment: "staging", access: .internal)
         #expect(explicit == renderSecretsEnum(Self.secrets, environment: "staging"))
         #expect(explicit.contains("\nnonisolated enum Secrets {\n"))
-        #expect(explicit.contains("\n    static let alpha: Swift.String"))
+        #expect(explicit.contains("\n    static var alpha: Swift.String {"))
         #expect(!explicit.contains("internal"))
     }
 
@@ -104,15 +101,13 @@ struct RenderSecretsEnumAccessTests {
         let out = renderSecretsEnum(Self.secrets, access: access)
         let keyword = access.rawValue
         #expect(out.contains("\n\(keyword) nonisolated enum Secrets {\n"))
-        #expect(out.contains("\n    \(keyword) static let alpha: Swift.String = Self.decode(\""))
-        #expect(out.contains("\n    \(keyword) static let beta: Swift.String = Self.decode(\""))
-        #expect(out.contains("\n    private static let salt: [Swift.UInt8]"))
-        #expect(out.contains("\n    private static func decode(_ encoded: Swift.String)"))
+        #expect(out.contains("\n    \(keyword) static var alpha: Swift.String {"))
+        #expect(out.contains("\n    \(keyword) static var beta: Swift.String {"))
     }
 
     @Test(arguments: [AccessLevel.package, .public])
     func onlyTheKeywordDiffersFromInternal(access: AccessLevel) {
-        // Same salt and payloads: the access level is not an input to obfuscation.
+        // Same parameters and payloads: the access level is not an input to obfuscation.
         let widened = renderSecretsEnum(Self.secrets, access: access)
         let stripped = widened.replacingOccurrences(of: "\(access.rawValue) ", with: "")
         #expect(stripped == renderSecretsEnum(Self.secrets))

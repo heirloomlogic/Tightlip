@@ -16,10 +16,10 @@ The generated file then reads:
 
 ```swift
 package nonisolated enum Secrets {
-    package static let revenueCatAPIKey: Swift.String = Self.decode("4qO9...")
-
-    private static let salt: [Swift.UInt8] = [0x12, 0x34, /* ...32 bytes... */]
-    private static func decode(_ encoded: Swift.String) -> Swift.String { /* base64 + XOR */ }
+    @inline(__always)
+    package static var revenueCatAPIKey: Swift.String {
+        /* per-secret SplitMix64 reconstruction from packed UInt64 words */
+    }
 }
 ```
 
@@ -45,12 +45,20 @@ Both `package` and `public` widen the secrets module's API surface. Every module
 
 The directive is for module boundaries inside one app. It is not a way to publish secrets from a library other people depend on: anything compiled into a binary can be recovered from it (see <doc:Obfuscation>). Prefer `package` when your layout allows it, since it keeps the enum out of anything outside the package.
 
+## Static Linkage and Stripping
+
+Always link the secrets module **statically** into your app executable — never ship an `access: public` (or `package`) secrets target as a standalone dynamic `.framework` or `.dylib`.
+
+Dynamic linkage forces the compiler to export every `public` getter in the Mach-O symbol table (`Secrets.revenueCatAPIKey.getter`), which leaks secret names in plain text and lets a reverse engineer invoke getters directly via `dlsym` or Frida without touching any obfuscated logic.
+
+In Release builds of the final executable, enable full stripping (`DEAD_CODE_STRIPPING = YES`, `STRIP_INSTALLED_PRODUCT = YES`, `STRIP_STYLE = all`, and `SWIFT_REFLECTION_METADATA_LEVEL = none` if your app does not rely on `Mirror`), or run `strip` on SwiftPM release executables. See <doc:Obfuscation> for the full hardening checklist.
+
 ## Rules
 
 - `access:` goes at column 1 before the first section header or mapping. It may come before or after `envFile:`, and each directive may appear once.
 - The value must be exactly `internal`, `package`, or `public`. Anything else, including `public?`, `private`, `Public`, or a value followed by a comment, is a parse error with a line number.
 - `access` is reserved: it can't be used as a secret name.
-- The keyword applies to the enum and every property. The `salt` and `decode` helpers stay `private` at every level.
+- The keyword applies to the enum and every property. Each property's reconstruction logic is self-contained inside its getter.
 
 ## See Also
 

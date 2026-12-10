@@ -81,10 +81,10 @@ At build time Tightlip:
 1. Parsed `Secrets.yml`.
 2. Sourced `~/.zshenv` in a clean zsh subshell and merged the result with the build environment.
 3. Resolved each declared env var to its current value.
-4. Emitted a Swift file containing a `Secrets` enum, with each value XOR-encoded against a salt derived from the values themselves.
+4. Emitted a Swift file containing a `Secrets` enum with computed `static var` getters, each obfuscated with a per-secret SplitMix64 keystream derived deterministically at build time.
 5. The compiler included that file in your target.
 
-The XOR encoding defends against `strings`-style extraction from the shipped binary; see <doc:Obfuscation> for the threat model.
+The per-secret obfuscation defends against `strings`-style extraction and simple static scanners from the shipped binary; see <doc:Obfuscation> for the threat model and what AI-assisted decompilers can still recover.
 
 ## See Also
 

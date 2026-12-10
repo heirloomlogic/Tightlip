@@ -12,7 +12,7 @@ Tightlip parses a small, strict subset of YAML. The parser rejects anything ambi
 - An env-var name may end in `?`, written with no space before it (`analyticsKey: ANALYTICS_KEY?`), to allow an empty value. The marker applies to that line only: in a sectioned config, each section decides for itself.
 - Property names may not be any of the following, which would render a non-compiling (or ambiguous) generated file; the parser rejects them with a line number instead:
   - Swift keywords (`class`, `default`, …; `open` is allowed) or the member names Swift rejects outright (`Type`, `Protocol`, `_`);
-  - names the generated enum reserves for itself: `salt` and `decode`, used by its decode shim, and `Swift` and `Foundation`, the module names the shim qualifies library symbols with (`Swift.String`, `Foundation.Data`) so that neither a property nor a type of yours named `Data` or `UTF8` can shadow them;
+  - `Swift`, the module qualifier generated getters spell standard-library symbols with (`Swift.String`, `Swift.UInt64`, `Swift.Hasher`, `Swift.UTF8`) so that neither a property nor a type of yours named `Data`, `Hasher`, `UTF8`, or `UInt64` can shadow them; `salt`, `decode`, and `Foundation` are allowed;
   - `envFile` and `access`, which are reserved for the directives.
 - `#` at the start of a line is a comment. Inline comments after a value are not supported — including after an `envFile:` path.
 - Blank lines are fine. Tabs are not — anywhere.
@@ -47,7 +47,7 @@ Parse errors print as `<path>:<line>: error: <reason>`, the form Xcode attribute
 /path/to/Secrets.yml:1: error: invisible character U+00A0 NO-BREAK SPACE at column 5; retype it as a plain space
 /path/to/Secrets.yml:1: error: invisible character U+200B ZERO WIDTH SPACE at column 9; delete it
 /path/to/Secrets.yml:2: error: stray carriage return (U+000D) at column 9; save the file with LF or CRLF line endings
-/path/to/Secrets.yml:4: error: section 'production' differs from 'staging': missing hmacSigningKey
+/path/to/Secrets.yml:4: error: section 'production' differs from 'staging': missing telemetryAppID
 /path/to/Secrets.yml: error: no secrets declared
 /path/to/Secrets.yml: error: config is not valid UTF-8; save it with UTF-8 encoding
 ```
