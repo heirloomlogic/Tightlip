@@ -1402,15 +1402,16 @@ public func evaluateSecretsConfig(
 
 /// The body of
 /// ``evaluateSecretsConfig(configPath:forwardedEnvironmentPath:processEnvironment:homeDirectory:emit:)``.
-/// `keeping`, given the parsed config, returns the names to keep from the forwarded and
-/// process environments before the env file is sourced; nil keeps them all.
+/// `keeping`, given the parsed config and assembled build environment before filtering,
+/// returns the names to keep from the forwarded and process environments before the env
+/// file is sourced; nil keeps them all.
 private func evaluate(
     configPath: String,
     forwardedEnvironmentPath: String?,
     processEnvironment: [String: String],
     homeDirectory: URL,
     emit: (String) -> Void,
-    keeping: ((ParsedConfigFile) -> Set<String>)?
+    keeping: ((ParsedConfigFile, [String: String]) -> Set<String>)?
 ) -> SecretsEvaluation? {
     let configURL = URL(fileURLWithPath: configPath)
     let configText: String
@@ -1453,7 +1454,7 @@ private func evaluate(
         }
     }
     buildEnvironment.merge(processEnvironment) { _, process in process }
-    if let keep = keeping?(configFile) {
+    if let keep = keeping?(configFile, buildEnvironment) {
         buildEnvironment = buildEnvironment.filter { keep.contains($0.key) }
     }
 
@@ -1616,16 +1617,76 @@ public func generateSecretsFile(
         ).utf8
     )
     let outputURL = URL(fileURLWithPath: outputPath)
-    if let existing = try? Data(contentsOf: outputURL), existing == output {
-        return true
-    }
-    do {
-        try output.write(to: outputURL, options: .atomic)
-    } catch {
-        emit("error: failed to write \(outputPath): \(error.localizedDescription)")
+    if let writeError = writePrivateFile(output, to: outputURL) {
+        emit("error: failed to write \(outputPath): \(writeError)")
         return false
     }
     return true
+}
+
+/// Writes `data` to `url` as a regular `0600` file via an exclusive, symlink-safe
+/// temporary file and atomic `rename`, skipping the write when the existing regular file
+/// already has `0600` permissions and identical contents.
+private func writePrivateFile(_ data: Data, to url: URL) -> String? {
+    let path = url.path
+    var status = stat()
+    if lstat(path, &status) == 0,
+        status.st_mode & S_IFMT == S_IFREG,
+        status.st_mode & 0o077 == 0,
+        let existing = try? Data(contentsOf: url),
+        existing == data
+    {
+        return nil
+    }
+
+    let directory = url.deletingLastPathComponent()
+    do {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    } catch {
+        return error.localizedDescription
+    }
+
+    let temporary =
+        directory
+        .appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString)")
+        .path
+    let fd = open(temporary, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+    guard fd >= 0 else {
+        return String(cString: strerror(errno))
+    }
+
+    let writeError: Int32? = data.withUnsafeBytes { buffer in
+        guard let baseAddress = buffer.baseAddress, !buffer.isEmpty else { return nil }
+        var totalWritten = 0
+        while totalWritten < buffer.count {
+            let written = write(fd, baseAddress.advanced(by: totalWritten), buffer.count - totalWritten)
+            if written > 0 {
+                totalWritten += written
+            } else if written < 0, errno == EINTR {
+                continue
+            } else {
+                return errno != 0 ? errno : EIO
+            }
+        }
+        return nil
+    }
+
+    let closeResult = close(fd)
+    let closeErrno = errno
+    if let writeError {
+        unlink(temporary)
+        return String(cString: strerror(writeError))
+    }
+    if closeResult != 0 {
+        unlink(temporary)
+        return String(cString: strerror(closeErrno))
+    }
+    guard rename(temporary, path) == 0 else {
+        let renameErrno = errno
+        unlink(temporary)
+        return String(cString: strerror(renameErrno))
+    }
+    return nil
 }
 
 // MARK: - Check command
@@ -1696,7 +1757,8 @@ public func checkSecretsConfig(
 /// SwiftPM's `swiftbuild` backend, the default since Swift 6.4, runs the tool in a
 /// synthesized environment that keeps `HOME` and `PATH` but drops the caller's other
 /// variables. The Lipservice plugin forwards the rest of what the tool needs: every
-/// variable the config names, in any section, plus `TIGHTLIP_ENV`. `CONFIGURATION`
+/// variable the active section names when `TIGHTLIP_ENV` is set and matches a section
+/// (or every variable in any section otherwise), plus `TIGHTLIP_ENV`. `CONFIGURATION`
 /// stands in for the build setting of that name, which the synthesized environment sets
 /// from `-c`; with no build to read it from, the check takes it from the caller.
 ///
@@ -1708,11 +1770,19 @@ public func checkSecretsConfig(
 /// The native backend passes the caller's whole environment, so an env file that reads a
 /// variable outside this set can pass there and still fail under `swiftbuild`. The check
 /// follows the stricter backend.
-private func buildToolNames(_ config: ParsedConfigFile) -> Set<String> {
+private func buildToolNames(_ config: ParsedConfigFile, environment: [String: String]) -> Set<String> {
     let declared: [ParsedSecret]
     switch config.secrets {
-    case .flat(let secrets): declared = secrets
-    case .sectioned(let sections): declared = sections.flatMap(\.secrets)
+    case .flat(let secrets):
+        declared = secrets
+    case .sectioned(let sections):
+        if let explicit = environment["TIGHTLIP_ENV"], !explicit.isEmpty,
+            let match = sections.first(where: { $0.name == explicit })
+        {
+            declared = match.secrets
+        } else {
+            declared = sections.flatMap(\.secrets)
+        }
     }
     return Set(declared.map(\.envVar)).union(["TIGHTLIP_ENV", "CONFIGURATION", "HOME", "PATH"])
 }

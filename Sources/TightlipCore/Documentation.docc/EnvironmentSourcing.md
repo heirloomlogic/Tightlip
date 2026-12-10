@@ -24,7 +24,7 @@ warning: ACME_API_KEY from the build environment overrides the different value /
 
 ## Forwarding the Build Environment
 
-SwiftPM's default `swiftbuild` backend (Swift 6.4+) runs build commands in a synthesized environment, so a variable exported by whoever started the build wouldn't reach the tool on its own. The plugin closes that gap. Each time it plans the build, it copies the variables `Secrets.yml` names (every right-hand identifier, in any section) plus `TIGHTLIP_ENV` from its own environment into `forwarded-environment`, a 0600 file in the plugin work directory, and the tool reads it back. Where the tool's own process environment also has a key, that value wins.
+SwiftPM's default `swiftbuild` backend (Swift 6.4+) runs build commands in a synthesized environment, so a variable exported by whoever started the build wouldn't reach the tool on its own. The plugin closes that gap. Each time it plans the build, it copies the variables `Secrets.yml` names plus `TIGHTLIP_ENV` from its own environment into `forwarded-environment`, a 0600 file in the plugin work directory, and the tool reads it back. When `TIGHTLIP_ENV` is set and matches a section, only that section's variables are written; otherwise every section's variables are forwarded because the plugin cannot know which section `CONFIGURATION` selects. Where the tool's own process environment also has a key, that value wins.
 
 Values travel through a file rather than the build command's environment, which `xcodebuild` echoes into build logs. The file holds plaintext; see <doc:Obfuscation> for what that means for the build directory.
 
