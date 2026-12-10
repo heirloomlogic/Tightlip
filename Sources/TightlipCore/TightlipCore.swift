@@ -1537,6 +1537,15 @@ private func evaluate(
             let value = try resolveSecret(secret, environment: environment)
             resolved.append(value)
             state = value.value.isEmpty ? .setButEmptyAllowed : .set
+            if let pattern = suspiciousSecretLabel(for: value.value) {
+                // Never print the value or matched prefix — only the variable name,
+                // property name, and generic credential class.
+                emit(
+                    "warning: \(secret.envVar) (Secrets.\(secret.name)) looks like a \(pattern); "
+                        + "Tightlip embeds values in the compiled binary where decompilers can extract them — "
+                        + "move high-privilege credentials to a backend proxy or App Attest"
+                )
+            }
         } catch {
             if case .missingEnvironmentVariable = error {
                 emit("note: \(missingEnvVarDiagnostic(envVar: secret.envVar, environment: environment))")
@@ -1745,10 +1754,59 @@ public func checkSecretsConfig(
                     + "To read a file beside the env file, use \"${0:a:h}/name\" instead of \"$SRCROOT/…\""
             )
         }
+        if evaluation.config.access == .public {
+            emit(
+                "note: access: public exports Secrets getters by name if this target is built as a dynamic "
+                    + "framework; link the secrets target statically and strip the host executable in Release builds"
+            )
+        }
     }
     let succeeded = evaluation?.succeeded ?? false
     emit("result: a build would \(succeeded ? "succeed" : "fail")")
     return succeeded
+}
+
+private let serverSecretPrefixRules: [(prefix: String, minLength: Int, label: String)] = [
+    ("sk_live_", 24, "Stripe secret key"),
+    ("rk_live_", 24, "Stripe secret key"),
+    ("sk-ant-", 20, "Anthropic API key"),
+    ("sk-proj-", 20, "OpenAI API key"),
+    ("sk-svcacct-", 20, "OpenAI API key"),
+    ("sk-admin-", 20, "OpenAI API key"),
+    ("ghp_", 20, "GitHub access token"),
+    ("gho_", 20, "GitHub access token"),
+    ("ghu_", 20, "GitHub access token"),
+    ("ghs_", 20, "GitHub access token"),
+    ("ghr_", 20, "GitHub access token"),
+    ("github_pat_", 20, "GitHub access token"),
+    ("xoxb-", 20, "Slack API token"),
+    ("xoxp-", 20, "Slack API token"),
+    ("xapp-", 20, "Slack API token"),
+    ("sb_secret_", 20, "Supabase secret key"),
+]
+
+/// Returns a human-readable credential class if `value` matches an unambiguous
+/// server-only secret format that should never ship inside a client binary, or `nil`
+/// otherwise.
+///
+/// The matcher is intentionally conservative to avoid false positives on client-safe
+/// SDK keys (`pk_live_`, `sk_test_`, `appl_`, `goog_`, `AIza`, `phc_`, `sb_publishable_`),
+/// public keys, URLs, and short test dummy values.
+public func suspiciousSecretLabel(for value: String) -> String? {
+    if value.contains("-----BEGIN "), value.contains("PRIVATE KEY-----") {
+        return "PEM private key"
+    }
+    if value.contains("\"type\""), value.contains("\"service_account\""), value.contains("\"private_key\"") {
+        return "Google Cloud service-account JSON"
+    }
+    if value.count == 20, value.hasPrefix("AKIA"),
+        value.dropFirst(4).allSatisfy({ $0.isASCII && (($0 >= "A" && $0 <= "Z") || ($0 >= "0" && $0 <= "9")) })
+    {
+        return "AWS access key ID"
+    }
+    return serverSecretPrefixRules.first { rule in
+        value.count >= rule.minLength && value.hasPrefix(rule.prefix)
+    }?.label
 }
 
 /// The variables a `swiftbuild` build passes from the environment it was launched in to

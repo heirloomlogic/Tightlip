@@ -51,7 +51,7 @@ Always link the secrets module **statically** into your app executable — never
 
 Dynamic linkage forces the compiler to export every `public` getter in the Mach-O symbol table (`Secrets.revenueCatAPIKey.getter`), which leaks secret names in plain text and lets a reverse engineer invoke getters directly via `dlsym` or Frida without touching any obfuscated logic.
 
-In Release builds of the final executable, enable full stripping (`DEAD_CODE_STRIPPING = YES`, `STRIP_INSTALLED_PRODUCT = YES`, `STRIP_STYLE = all`, and `SWIFT_REFLECTION_METADATA_LEVEL = none` if your app does not rely on `Mirror`), or run `strip` on SwiftPM release executables. See <doc:Obfuscation> for the full hardening checklist.
+In Release builds of the final executable, enable full stripping (`DEAD_CODE_STRIPPING = YES`, `STRIP_INSTALLED_PRODUCT = YES`, `STRIP_STYLE = all`, and `SWIFT_REFLECTION_METADATA_LEVEL = none` if your app does not rely on `Mirror`), or run `strip` on SwiftPM release executables. When `access: public` is configured, `swift package tightlip-check` prints a reminder about static linkage and stripping. See <doc:Obfuscation> for the full hardening checklist.
 
 ## Rules
 
