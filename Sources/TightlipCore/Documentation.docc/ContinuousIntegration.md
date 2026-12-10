@@ -63,7 +63,7 @@ This is the generic "SwiftPM plugin or macro built for the target platform inste
     -destination "platform=iOS Simulator,name=iPhone 17,OS=26.4.1" …
 ```
 
-This repository's own CI uses exactly this pattern: the `build-ios` job in `.github/workflows/test.yml` builds with `-destination 'generic/platform=iOS Simulator'` and no `-sdk`, precisely to keep the plugin's host tool building for macOS.
+This repository's own CI uses exactly this pattern: the iOS Simulator build step in `.github/workflows/test.yml` builds with `-destination 'generic/platform=iOS Simulator'` and no `-sdk`, precisely to keep the plugin's host tool building for macOS.
 
 ## Capture the raw log — beautifiers hide the real error
 
