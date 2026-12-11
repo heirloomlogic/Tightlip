@@ -30,6 +30,8 @@ Call sites see plain `String` (`Secrets.appAPIKey`). Every standard-library symb
 
 > "The obfuscated `static var` getters are a **defense against automated static scanners, `strings` extraction, single-hub bulk dumping, and cross-secret keystream crib-dragging** — **not encryption**. **Never put high-value or privileged credentials in a client binary.**" — `SECURITY.md`
 
+To help catch accidental backend-credential leaks early, both builds and `swift package tightlip-check` emit a `warning:` (without printing any secret value) if a resolved value matches an unambiguous server-only credential format (`sk_live_` / `rk_live_`, `sk-ant-`, `sk-proj-`, `AKIA…`, `ghp_` / `github_pat_`, `xoxb-`, `sb_secret_`, PEM private keys, or GCP service-account JSON).
+
 ### What Belongs in Tightlip vs. What Never Should
 
 | Credential type | Safe in Tightlip? | Why / Architectural alternative |

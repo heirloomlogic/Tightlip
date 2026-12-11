@@ -44,6 +44,8 @@ The lines before `environment:` are the diagnostics a build would print, in the 
 
   The source is `from the env file` or `from the build environment`. When both have a value, the environment wins, as it does in a build.
 - When a value from the env file is `set but empty`, a `note:` before `result:` says it may read a build setting the check doesn't have. See <doc:CheckingConfig#Env-files-that-read-build-settings>.
+- If a resolved value matches an unambiguous server-only secret format (such as `sk_live_`, `sk-ant-`, `AKIA…`, or a PEM private key), a `warning:` flags the variable and property name without ever printing the value or matched prefix.
+- When `access: public` is configured, a `note:` before `result:` reminds you to link the secrets target statically and strip symbols in Release builds (see <doc:SharingAcrossModules>).
 - `result:` says whether a build would succeed.
 
 When the section can't be determined, no variables are listed: the build stops before it resolves any.

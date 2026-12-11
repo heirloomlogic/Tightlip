@@ -74,6 +74,31 @@ struct CheckSecretsConfigTests {
         #expect(result.lines.last == "result: a build would succeed")
     }
 
+    @Test(arguments: [AccessLevel.internal, .package, .public])
+    func accessPublicEmitsStaticLinkageNoteOnlyForPublic(access: AccessLevel) throws {
+        let run = try ScratchTarget(config: "access: \(access.rawValue)\nkey: TIGHTLIP_CHECK_KEY")
+        let result = run.check(processEnvironment: ["TIGHTLIP_CHECK_KEY": "v"])
+        #expect(result.succeeded)
+        let hasNote = result.lines.contains {
+            $0.hasPrefix("note: access: public exports Secrets getters by name")
+        }
+        #expect(hasNote == (access == .public))
+    }
+
+    @Test func warningForServerLikeValueNeverPrintsSecretText() throws {
+        let prefix = ["sk", "live", ""].joined(separator: "_")
+        let fakeSecret = "\(prefix)NEVERPRINT0000111122223333"
+        let run = try ScratchTarget(config: "apiKey: TIGHTLIP_CHECK_KEY")
+        let result = run.check(processEnvironment: ["TIGHTLIP_CHECK_KEY": fakeSecret])
+        #expect(result.succeeded)
+        #expect(result.lines.contains { $0.hasPrefix("warning: TIGHTLIP_CHECK_KEY (Secrets.apiKey)") })
+        for line in result.lines {
+            #expect(!line.contains(fakeSecret))
+            #expect(!line.contains(prefix))
+            #expect(!line.contains("NEVERPRINT0000"))
+        }
+    }
+
     @Test func reportsTheEnvFileAndWhetherItExists() throws {
         let run = try ScratchTarget(config: "envFile: ./nowhere.env\nkey: TIGHTLIP_CHECK_KEY")
         let result = run.check(processEnvironment: ["TIGHTLIP_CHECK_KEY": "v"])
