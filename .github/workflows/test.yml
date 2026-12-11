@@ -20,9 +20,13 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Consolidates the unit tests, iOS Simulator destination build, and DemoApp fixture
+  # checks (both swiftbuild and native) onto a single macos-latest runner so PRs request
+  # one macOS 26 VM instead of four, avoiding hosted runner queue timeouts while keeping
+  # every check inside the required `test-macos` status context.
   test-macos:
     runs-on: macos-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -35,42 +39,47 @@ jobs:
       - name: Test
         run: swift test
 
-  # Oldest supported toolchain: tools-version 6.1 → Xcode 16.3. Guards against
-  # accidentally adopting newer-stdlib API in a published build-tool package.
-  # Pinned to macos-15 because macos-latest will eventually drop Xcode 16.3.
-  test-macos-floor:
-    runs-on: macos-15
-    timeout-minutes: 15
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+      # Build for iOS Simulator to guard against the plugin tool regressing to macOS-only
+      # APIs. Xcode compiles a build-tool plugin's executable (and its source dependencies)
+      # for the consuming app's destination platform, so TightlipCore must compile for iOS
+      # even though it only ever runs on the host.
+      - name: Build for iOS Simulator
+        run: |
+          xcodebuild build \
+            -scheme Tightlip \
+            -destination 'generic/platform=iOS Simulator'
 
-      - name: Select Xcode 16.3
-        run: sudo xcode-select -s /Applications/Xcode_16.3.app
+      # Exercise the actual product — plugin wiring, config-path resolution, tool
+      # execution inside a real build — through a standalone consumer package.
+      #
+      # Run the swiftbuild steps before the tightlip-check step edits
+      # Sources/DemoSecrets/secrets.env. SectionedDemo's values exist only in this step's
+      # environment. SwiftPM's swiftbuild backend runs build commands in a synthesized
+      # environment, so this proves the plugin forwards them — including a `?`-marked
+      # variable set to the empty string — and that flipping TIGHTLIP_ENV regenerates
+      # without a clean instead of keeping the other section's keys. swiftbuild is named
+      # explicitly because it only became the default in Swift 6.4.
+      - name: "Fixture (swiftbuild): build-environment values reach the tool and a TIGHTLIP_ENV flip regenerates"
+        env:
+          TIGHTLIP_FIXTURE_STAGING: staging-value
+          TIGHTLIP_FIXTURE_PRODUCTION: production-value
+        run: |
+          cd Fixtures/DemoApp
+          export TIGHTLIP_FIXTURE_OPTIONAL=
+          build() { swift build --build-system swiftbuild --product SectionedDemo "$@"; }
+          TIGHTLIP_ENV=staging build
+          bin="$(build --show-bin-path)"
+          test "$("$bin/SectionedDemo")" = "staging-value[]"
+          TIGHTLIP_ENV=production build
+          test "$("$bin/SectionedDemo")" = "production-value[]"
 
-      - name: Test
-        run: swift test
-
-  # Exercise the actual product — plugin wiring, config-path resolution, tool
-  # execution inside a real build — through a standalone consumer package.
-  test-fixture:
-    runs-on: macos-latest
-    timeout-minutes: 15
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Build and run the plugin end to end
+      - name: "Fixture (native): build and run the plugin end to end"
         run: |
           cd Fixtures/DemoApp
           swift build --product DemoApp
           test "$(./.build/debug/DemoApp)" = "from-env-file"
 
-      - name: Env file edits re-trigger generation without a clean
+      - name: "Fixture (native): env file edits re-trigger generation without a clean"
         run: |
           cd Fixtures/DemoApp
           printf 'export TIGHTLIP_DEMO_KEY=updated-value\n' > Sources/DemoSecrets/secrets.env
@@ -80,7 +89,7 @@ jobs:
       # The check command runs the build's pipeline without writing the generated file.
       # It must report each variable's state and source, never print a value, and fail
       # where a build would: here, the production section's variable is unset.
-      - name: tightlip-check reports variables and fails where a build would
+      - name: "Fixture (native): tightlip-check reports variables and fails where a build would"
         run: |
           cd Fixtures/DemoApp
           fail() { echo "::error::$1"; exit 1; }
@@ -112,10 +121,11 @@ jobs:
           grep -qxF '  TIGHTLIP_DEMO_KEY (Secrets.demoKey): set but empty, from the env file' <<<"$out"
           grep -qF 'note: a build also passes the env file its build settings, such as SRCROOT' <<<"$out"
 
-  # A separate job because swiftbuild keeps its own build tree: in the job above it
-  # would rebuild the tool and TightlipCore serially after the native steps.
-  test-fixture-swiftbuild:
-    runs-on: macos-latest
+  # Oldest supported toolchain: tools-version 6.1 → Xcode 16.3. Guards against
+  # accidentally adopting newer-stdlib API in a published build-tool package.
+  # Pinned to macos-15 because macos-latest will eventually drop Xcode 16.3.
+  test-macos-floor:
+    runs-on: macos-15
     timeout-minutes: 15
     steps:
       - name: Checkout repository
@@ -123,41 +133,8 @@ jobs:
         with:
           persist-credentials: false
 
-      # SectionedDemo's values exist only in the job's environment. SwiftPM's
-      # swiftbuild backend runs build commands in a synthesized environment, so this
-      # proves the plugin forwards them — including a `?`-marked variable set to the
-      # empty string — and that flipping TIGHTLIP_ENV regenerates without a clean
-      # instead of keeping the other section's keys. swiftbuild is named explicitly
-      # because it only became the default in Swift 6.4.
-      - name: Build-environment values reach the tool and a TIGHTLIP_ENV flip regenerates
-        env:
-          TIGHTLIP_FIXTURE_STAGING: staging-value
-          TIGHTLIP_FIXTURE_PRODUCTION: production-value
-        run: |
-          cd Fixtures/DemoApp
-          export TIGHTLIP_FIXTURE_OPTIONAL=
-          build() { swift build --build-system swiftbuild --product SectionedDemo "$@"; }
-          TIGHTLIP_ENV=staging build
-          bin="$(build --show-bin-path)"
-          test "$("$bin/SectionedDemo")" = "staging-value[]"
-          TIGHTLIP_ENV=production build
-          test "$("$bin/SectionedDemo")" = "production-value[]"
+      - name: Select Xcode 16.3
+        run: sudo xcode-select -s /Applications/Xcode_16.3.app
 
-  # Build for iOS Simulator to guard against the plugin tool regressing to macOS-only
-  # APIs. Xcode compiles a build-tool plugin's executable (and its source dependencies)
-  # for the consuming app's destination platform, so TightlipCore must compile for iOS
-  # even though it only ever runs on the host.
-  build-ios:
-    runs-on: macos-latest
-    timeout-minutes: 20
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Build for iOS Simulator
-        run: |
-          xcodebuild build \
-            -scheme Tightlip \
-            -destination 'generic/platform=iOS Simulator'
+      - name: Test
+        run: swift test
