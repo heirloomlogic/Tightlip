@@ -61,7 +61,7 @@ private func makeCommand(
     if isRegularFile(configURL) {
         inputFiles.append(configURL)
     }
-    if isBundled(configURL.standardizedFileURL, resources: resources) {
+    if isBundled(configURL, resources: resources) {
         Diagnostics.warning(
             "Secrets.yml is copied into the \(displayName) bundle as a resource, exposing the "
                 + "environment variable names it declares. \(removalHint); the plugin reads it from disk.",
@@ -152,16 +152,17 @@ private func envFileInput(configLines: [String], configURL: URL) -> URL? {
 /// contents change — a changed value re-runs the tool; an unchanged one doesn't.
 ///
 /// Values travel through a 0600 file rather than `Command`'s `environment:`, which
-/// `xcodebuild` echoes into build logs. The file holds plaintext values for every
-/// section's variables — the plugin can't know which section the tool will select — so
-/// it is the most sensitive file in the build directory.
+/// `xcodebuild` echoes into build logs. When `TIGHTLIP_ENV` is set and matches a section,
+/// only that section's variables are written; otherwise every section's variables are
+/// included because the plugin cannot know which section `CONFIGURATION` will select —
+/// making this the most sensitive file in the build directory.
 ///
 /// Returns whether the file is in place. On any failure, the tool falls back to its own
 /// environment — exactly the behavior before forwarding existed.
 private func writeForwardedEnvironment(configLines: [String], to url: URL) -> Bool {
     let environment = ProcessInfo.processInfo.environment
     var entries = Data()
-    for name in forwardedNames(configLines: configLines).sorted() {
+    for name in forwardedNames(configLines: configLines, environment: environment).sorted() {
         guard let value = environment[name] else { continue }
         entries.append(Data("\(name)=\(value)".utf8))
         entries.append(0)
@@ -186,38 +187,92 @@ private func writeForwardedEnvironment(configLines: [String], to url: URL) -> Bo
         .path(percentEncoded: false)
     let fd = open(temporary, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
     guard fd >= 0 else { return false }
-    let written = entries.withUnsafeBytes { buffer in
-        buffer.isEmpty ? 0 : write(fd, buffer.baseAddress, buffer.count)
+    let wroteAll: Bool = entries.withUnsafeBytes { buffer in
+        guard let baseAddress = buffer.baseAddress, !buffer.isEmpty else { return true }
+        var totalWritten = 0
+        while totalWritten < buffer.count {
+            let n = write(fd, baseAddress.advanced(by: totalWritten), buffer.count - totalWritten)
+            if n > 0 {
+                totalWritten += n
+            } else if n < 0, errno == EINTR {
+                continue
+            } else {
+                return false
+            }
+        }
+        return true
     }
-    close(fd)
-    guard written == entries.count, rename(temporary, path) == 0 else {
+    let closed = close(fd) == 0
+    guard wroteAll, closed, rename(temporary, path) == 0 else {
         unlink(temporary)
         return false
     }
     return true
 }
 
-/// Every identifier on the right of a `name: VALUE` or `name: VALUE?` line, in any
-/// section, plus `TIGHTLIP_ENV`. The `?` (which allows an empty value) is not part of the
-/// variable's name. Directive lines are skipped, so `access: public` doesn't forward a
-/// variable named `public`. Deliberately looser than the real grammar (`splitMapping` in
-/// TightlipCore): an extra name only costs an unused entry, and the tool rejects
-/// malformed configs anyway.
-private func forwardedNames(configLines: [String]) -> Set<String> {
-    var names: Set<String> = ["TIGHTLIP_ENV"]
+/// Every identifier on the right of a `name: VALUE` or `name: VALUE?` line, plus
+/// `TIGHTLIP_ENV`. When `TIGHTLIP_ENV` is set and matches a section in a sectioned config,
+/// only that section's identifiers are forwarded so another section's secrets (such as
+/// production keys during a staging build) stay out of `forwarded-environment`. Otherwise
+/// all sections are forwarded, failing open when the config is flat or malformed.
+///
+/// Directive lines are skipped, so `access: public` doesn't forward a variable named
+/// `public`. Deliberately looser than the real grammar (`splitMapping` in TightlipCore):
+/// an extra name only costs an unused entry, and the tool rejects malformed configs anyway.
+private func forwardedNames(configLines: [String], environment: [String: String]) -> Set<String> {
+    var allNames: Set<String> = ["TIGHTLIP_ENV"]
+    var sections: [String: Set<String>] = [:]
+    var currentSection: String?
+    var inHeader = true
+    var isSectioned: Bool?
+
     for rawLine in configLines {
-        let stripped = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
-        if stripped.hasPrefix("#") || isDirective(rawLine) { continue }
+        let line = rawLine.hasSuffix("\r") ? String(rawLine.dropLast()) : rawLine
+        let stripped = line.trimmingCharacters(in: .whitespaces)
+        if stripped.isEmpty || stripped.hasPrefix("#") { continue }
+        if inHeader, isDirective(line) { continue }
+        inHeader = false
+
+        if isSectioned == nil {
+            isSectioned = isSectionHeaderLine(line, stripped: stripped)
+        }
+
+        if isSectioned == true, isSectionHeaderLine(line, stripped: stripped) {
+            let sectionName = String(stripped.dropLast())
+            currentSection = sectionName
+            if sections[sectionName] == nil {
+                sections[sectionName] = []
+            }
+            continue
+        }
+
         guard let colon = stripped.firstIndex(of: ":") else { continue }
         var value = stripped[stripped.index(after: colon)...].trimmingCharacters(in: .whitespaces)
         if value.hasSuffix("?") {
             value.removeLast()
         }
         if isIdentifier(value) {
-            names.insert(value)
+            allNames.insert(value)
+            if isSectioned == true, let currentSection {
+                sections[currentSection, default: []].insert(value)
+            }
         }
     }
-    return names
+
+    if isSectioned == true,
+        let explicit = environment["TIGHTLIP_ENV"],
+        !explicit.isEmpty,
+        let scoped = sections[explicit]
+    {
+        return scoped.union(["TIGHTLIP_ENV"])
+    }
+    return allNames
+}
+
+private func isSectionHeaderLine(_ rawLine: String, stripped: String) -> Bool {
+    guard let first = rawLine.first, !first.isWhitespace, stripped.hasSuffix(":") else { return false }
+    let name = String(stripped.dropLast())
+    return isIdentifier(name) && !stripped.contains(" ")
 }
 
 /// Whether `line` is an `envFile:` or `access:` directive at column 1. Both names are
@@ -233,17 +288,35 @@ private func isIdentifier(_ s: String) -> Bool {
 
 /// Files the target copies into its product as resources. Xcode's synchronized folders
 /// (the default for new targets) do this to every non-source file in the folder —
-/// including `Secrets.yml` and a project-local env file.
+/// including `Secrets.yml` and a project-local env file. Both standardized and
+/// symlink-resolved paths are recorded so symlinks in either direction still match.
 private func resourcePaths(_ files: FileList) -> [String] {
-    files.filter { $0.type == .resource }.map { $0.url.standardizedFileURL.path(percentEncoded: false) }
+    var seen: Set<String> = []
+    var paths: [String] = []
+    for file in files where file.type == .resource {
+        for candidate in [file.url.standardizedFileURL, file.url.resolvingSymlinksInPath().standardizedFileURL] {
+            let path = candidate.path(percentEncoded: false)
+            if seen.insert(path).inserted {
+                paths.append(path)
+            }
+        }
+    }
+    return paths
 }
 
 /// Whether `file` is a resource itself or sits inside a directory resource (a SwiftPM
-/// `.copy("Config")`, an Xcode folder reference).
+/// `.copy("Config")`, an Xcode folder reference), checking both its lexical path and its
+/// symlink-resolved target path.
 private func isBundled(_ file: URL, resources: [String]) -> Bool {
-    let path = file.path(percentEncoded: false)
-    return resources.contains { resourcePath in
-        path == resourcePath || path.hasPrefix(resourcePath.hasSuffix("/") ? resourcePath : resourcePath + "/")
+    let candidates = [
+        file.standardizedFileURL.path(percentEncoded: false),
+        file.resolvingSymlinksInPath().standardizedFileURL.path(percentEncoded: false),
+    ]
+    return candidates.contains { path in
+        resources.contains { resourcePath in
+            path == resourcePath
+                || path.hasPrefix(resourcePath.hasSuffix("/") ? resourcePath : resourcePath + "/")
+        }
     }
 }
 

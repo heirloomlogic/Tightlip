@@ -234,4 +234,22 @@ struct GenerateSecretsFileTests {
         #expect(run.generate(processEnvironment: ["TIGHTLIP_GEN_KEY": "changed"]).succeeded)
         #expect(try run.decoded("apiKey") == "changed")
     }
+
+    @Test func generatedFileIsCreatedWithOwnerOnlyPermissions() throws {
+        let run = try ScratchTarget(config: "apiKey: TIGHTLIP_GEN_KEY")
+        let result = run.generate(processEnvironment: ["TIGHTLIP_GEN_KEY": "secret"])
+        #expect(result.succeeded)
+        let attrs = try FileManager.default.attributesOfItem(atPath: run.outputURL.path)
+        #expect(attrs[.posixPermissions] as? Int == 0o600)
+    }
+
+    @Test func existingFileWithLoosePermissionsIsTightenedTo0600() throws {
+        let run = try ScratchTarget(config: "apiKey: TIGHTLIP_GEN_KEY")
+        #expect(run.generate(processEnvironment: ["TIGHTLIP_GEN_KEY": "secret"]).succeeded)
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: run.outputURL.path)
+
+        #expect(run.generate(processEnvironment: ["TIGHTLIP_GEN_KEY": "secret"]).succeeded)
+        let attrs = try FileManager.default.attributesOfItem(atPath: run.outputURL.path)
+        #expect(attrs[.posixPermissions] as? Int == 0o600)
+    }
 }

@@ -262,9 +262,10 @@ struct CheckSecretsConfigTests {
     // MARK: the environment a build tool sees
 
     /// Under `swiftbuild`, the tool runs in a synthesized environment that keeps `HOME`
-    /// and `PATH`, plus what the Lipservice plugin forwards: every variable the config
-    /// names, in any section, and `TIGHTLIP_ENV`. The env file is sourced from that, so
-    /// it reads an undeclared variable as "".
+    /// and `PATH`, plus what the Lipservice plugin forwards: when `TIGHTLIP_ENV` is set and
+    /// matches a section, only that section's declared variables plus `TIGHTLIP_ENV` (so
+    /// other sections' secrets do not ride along); when `TIGHTLIP_ENV` is unset, every
+    /// variable the config names across all sections.
     @Test func envFileSeesOnlyWhatABuildToolGets() throws {
         let run = try ScratchTarget(
             config: """
@@ -294,7 +295,10 @@ struct CheckSecretsConfigTests {
 
                 """
         )
-        let launch = [
+
+        // When TIGHTLIP_ENV=staging is explicit, only staging's variables are forwarded;
+        // TIGHTLIP_CHECK_PRODUCTION (from production) is withheld.
+        let scopedLaunch = [
             "TIGHTLIP_ENV": "staging",
             "TIGHTLIP_CHECK_PRODUCTION": "v",
             "HOME": run.home.path,
@@ -302,11 +306,10 @@ struct CheckSecretsConfigTests {
             "CONFIGURATION": "Debug",
             "TIGHTLIP_CHECK_UNDECLARED": "v",
         ]
-
-        let result = run.check(processEnvironment: launch)
-        #expect(!result.succeeded)
+        let scopedResult = run.check(processEnvironment: scopedLaunch)
+        #expect(!scopedResult.succeeded)
         for line in [
-            "  TIGHTLIP_CHECK_A (Secrets.otherSection): set, from the env file",
+            "  TIGHTLIP_CHECK_A (Secrets.otherSection): set but empty, from the env file",
             "  TIGHTLIP_CHECK_B (Secrets.home): set, from the env file",
             "  TIGHTLIP_CHECK_C (Secrets.path): set, from the env file",
             "  TIGHTLIP_CHECK_D (Secrets.configuration): set, from the env file",
@@ -314,20 +317,55 @@ struct CheckSecretsConfigTests {
             "  TIGHTLIP_CHECK_F (Secrets.undeclared): set but empty, from the env file",
             "result: a build would fail",
         ] {
-            #expect(result.lines.contains(line), "missing \(line) in \(result.lines)")
+            #expect(scopedResult.lines.contains(line), "missing \(line) in \(scopedResult.lines)")
         }
 
-        // A swiftbuild build of the same config: the plugin forwards the declared names
-        // and TIGHTLIP_ENV, and the synthesized environment supplies the rest.
-        try run.forward(
-            launch.filter { ["TIGHTLIP_ENV", "TIGHTLIP_CHECK_PRODUCTION"].contains($0.key) })
-        let build = run.generate(processEnvironment: [
+        // When TIGHTLIP_ENV is unset (using CONFIGURATION inference), variables from all
+        // sections are forwarded because the plugin cannot know CONFIGURATION at plan time.
+        let inferredLaunch = [
+            "TIGHTLIP_CHECK_PRODUCTION": "v",
+            "HOME": run.home.path,
+            "PATH": "/usr/bin:/bin",
+            "CONFIGURATION": "Debug",
+            "TIGHTLIP_CHECK_UNDECLARED": "v",
+        ]
+        let inferredResult = run.check(processEnvironment: inferredLaunch)
+        #expect(!inferredResult.succeeded)
+        for line in [
+            "  TIGHTLIP_CHECK_A (Secrets.otherSection): set, from the env file",
+            "  TIGHTLIP_CHECK_B (Secrets.home): set, from the env file",
+            "  TIGHTLIP_CHECK_C (Secrets.path): set, from the env file",
+            "  TIGHTLIP_CHECK_D (Secrets.configuration): set, from the env file",
+            "  TIGHTLIP_CHECK_E (Secrets.tightlipEnv): set but empty, from the env file",
+            "  TIGHTLIP_CHECK_F (Secrets.undeclared): set but empty, from the env file",
+            "result: a build would fail",
+        ] {
+            #expect(inferredResult.lines.contains(line), "missing \(line) in \(inferredResult.lines)")
+        }
+
+        // A swiftbuild build of the same config when TIGHTLIP_ENV=staging is set:
+        // the plugin forwards only TIGHTLIP_ENV (not TIGHTLIP_CHECK_PRODUCTION).
+        try run.forward(["TIGHTLIP_ENV": "staging"])
+        let scopedBuild = run.generate(processEnvironment: [
             "HOME": run.home.path, "PATH": "/usr/bin:/bin", "CONFIGURATION": "Debug",
         ])
-        #expect(!build.succeeded)
+        #expect(!scopedBuild.succeeded)
         #expect(
-            build.errors == [
-                "error: environment variable TIGHTLIP_CHECK_F is set but empty; Secrets.undeclared needs a value"
+            scopedBuild.errors == [
+                "error: environment variable TIGHTLIP_CHECK_A is set but empty; Secrets.otherSection needs a value",
+                "error: environment variable TIGHTLIP_CHECK_F is set but empty; Secrets.undeclared needs a value",
+            ])
+
+        // And when TIGHTLIP_ENV is unset, the plugin forwards all sections' declared names.
+        try run.forward(["TIGHTLIP_CHECK_PRODUCTION": "v"])
+        let inferredBuild = run.generate(processEnvironment: [
+            "HOME": run.home.path, "PATH": "/usr/bin:/bin", "CONFIGURATION": "Debug",
+        ])
+        #expect(!inferredBuild.succeeded)
+        #expect(
+            inferredBuild.errors == [
+                "error: environment variable TIGHTLIP_CHECK_E is set but empty; Secrets.tightlipEnv needs a value",
+                "error: environment variable TIGHTLIP_CHECK_F is set but empty; Secrets.undeclared needs a value",
             ])
     }
 

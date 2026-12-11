@@ -52,7 +52,7 @@ Obfuscated machine code still benefits from stripping symbols and metadata in Re
   - `SWIFT_REFLECTION_METADATA_LEVEL = none` (when your app does not rely on `Mirror` reflection)
 - **SwiftPM macOS / CLI executables:** `swift build -c release` leaves symbols intact by default; run `strip` on the built executable before distribution.
 
-The build directory also holds secrets during compilation: `Tightlip.swift` contains reversible obfuscated code, and `forwarded-environment` (`0600`) holds plaintext environment variables forwarded by the plugin. Treat `.build`, `DerivedData`, and any CI cache of either as secret-bearing.
+The build directory also holds secrets during compilation: `Tightlip.swift` (`0600`) contains reversible obfuscated code, and `forwarded-environment` (`0600`) holds plaintext environment variables forwarded by the plugin (scoped to `TIGHTLIP_ENV` when set, or all sections otherwise). Treat `.build`, `DerivedData`, and any CI cache of either as secret-bearing.
 
 The full threat model — including in-scope and out-of-scope security issues — lives in [`SECURITY.md`](https://github.com/heirloomlogic/Tightlip/blob/main/SECURITY.md).
 
