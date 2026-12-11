@@ -79,9 +79,12 @@ struct GeneratedCodeIntegrationTests {
 
     @Test(arguments: strictModes)
     func generatedEnumCompilesUnderStrictSettingsBesideShadowingTypes(flags: [String]) throws {
-        // Property names that used to be reserved because the decode shim referenced
-        // them unqualified, plus consumer types that would capture those references.
-        let names = ["Data", "String", "UInt8", "UTF8", "fatalError", "open", "Secrets", "encoded"]
+        // Property names that used to be reserved or shadow stdlib names, plus consumer
+        // types that would capture unqualified references.
+        let names = [
+            "Data", "String", "UInt8", "UTF8", "fatalError", "open", "Secrets", "encoded",
+            "salt", "decode", "Foundation", "Hasher", "UInt64", "Int64", "state", "words", "bytes",
+        ]
         let config = names.map { "\($0): TIGHTLIP_IT_\($0.uppercased())" }.joined(separator: "\n")
         let environment = Dictionary(uniqueKeysWithValues: names.map { ("TIGHTLIP_IT_\($0.uppercased())", "v-\($0)") })
         guard case .flat(let parsed) = try parseYAMLConfig(config, path: "it.yml") else {
@@ -93,6 +96,10 @@ struct GeneratedCodeIntegrationTests {
         let driver = """
             struct Data { var x = 1 }
             struct UTF8 {}
+            struct Hasher {}
+            struct UInt64 {}
+            struct UInt8 {}
+            struct Int64 {}
             @main struct Driver {
                 static func main() {
                     print([\(names.map { "Secrets.\($0)" }.joined(separator: ", "))].joined(separator: ","))
@@ -101,6 +108,92 @@ struct GeneratedCodeIntegrationTests {
             """
         let output = try compileAndRun(generated: generated, driver: driver, flags: flags + ["-parse-as-library"])
         #expect(output == names.map { "v-\($0)" }.joined(separator: ",") + "\n")
+    }
+
+    /// Compiles a realistic multi-secret enum with full optimization and strips it, then
+    /// inspects the Mach-O binary directly to confirm LLVM did not fold short secrets into
+    /// plaintext bytes and no Tightlip/Base64 beacons remain on disk.
+    @Test func strippedReleaseBinaryContainsNoPlaintextOrBeacons() throws {
+        var resolved: [(name: String, value: String)] = [
+            (name: "emptyKey", value: ""),
+            (name: "longKey", value: String(repeating: "TokenSegment_1234_", count: 5)),
+            (name: "mediumKey", value: "appl_LiveKey_9876543210ABCDEF"),
+            (name: "shortKey", value: "abc123"),
+        ]
+        for idx in 0..<8 {
+            resolved.append((name: "extra\(idx)", value: "extraVal_\(idx)_XYZZY99"))
+        }
+
+        let generated = renderSecretsEnum(resolved)
+        let prints = resolved.map {
+            "printHex(Secrets.\($0.name))"
+        }.joined(separator: "\n")
+        let driver = """
+            func printHex(_ s: String) {
+                let hex = Array("0123456789ABCDEF".utf8)
+                var out: [UInt8] = []
+                for b in s.utf8 {
+                    out.append(hex[Int(b >> 4)])
+                    out.append(hex[Int(b & 0x0F)])
+                }
+                print(String(decoding: out, as: UTF8.self))
+            }
+            @main struct Driver {
+                static func main() {
+                    \(prints)
+                }
+            }
+            """
+
+        try inScratchDirectory(generated: generated, driver: driver) { tmp in
+            let binary = tmp.appendingPathComponent("app")
+            let compile = try run(
+                "/usr/bin/xcrun",
+                [
+                    "swiftc", "-O", "-whole-module-optimization", "-parse-as-library",
+                    "Tightlip.swift", "Driver.swift", "-o", binary.path,
+                ],
+                cwd: tmp
+            )
+            #expect(compile.status == 0, "swiftc -O -whole-module-optimization failed:\n\(compile.output)")
+            guard compile.status == 0 else { return }
+
+            let stripResult = try run("/usr/bin/strip", [binary.path], cwd: tmp)
+            #expect(stripResult.status == 0, "strip failed:\n\(stripResult.output)")
+
+            let execute = try run(binary.path, [], cwd: tmp)
+            #expect(execute.status == 0)
+            let printed = execute.output.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+            let expectedHex = resolved.map { pair in
+                pair.value.utf8.map { String(format: "%02X", $0) }.joined()
+            }
+            #expect(Array(printed.prefix(resolved.count)) == expectedHex)
+
+            let binaryData = try Data(contentsOf: binary)
+            let forbiddenNeedles = [
+                "abc123",
+                "appl_Live",
+                "98765432",
+                "10ABCDEF",
+                "TokenSeg",
+                "_1234_To",
+                "extraVal",
+                "Tightlip",
+                "Tightlip.swift",
+                "corrupt secret payload",
+                "base64Encoded",
+            ]
+            for needle in forbiddenNeedles {
+                #expect(
+                    binaryData.range(of: Data(needle.utf8)) == nil,
+                    "unexpected needle '\(needle)' found in stripped release binary"
+                )
+            }
+
+            let disassembly = try run("/usr/bin/otool", ["-tvV", binary.path], cwd: tmp)
+            #expect(disassembly.status == 0)
+            #expect(disassembly.output.contains("Hasher"), "expected Hasher optimization barrier in disassembly")
+        }
     }
 
     /// `public` and `package` exist so a secrets module can serve its sibling modules, so

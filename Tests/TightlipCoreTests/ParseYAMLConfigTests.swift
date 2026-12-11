@@ -183,7 +183,7 @@ struct ParseYAMLConfigFlatTests {
         expectParseError("\(keyword): APP_VALUE", line: 1, reasonContains: "Swift keyword")
     }
 
-    @Test(arguments: ["salt", "decode", "Swift", "Foundation"])
+    @Test(arguments: ["Swift"])
     func generatedHelperNameAsSecretNameIsParseError(name: String) {
         expectParseError("\(name): APP_VALUE", line: 1, reasonContains: "reserved")
     }
@@ -195,10 +195,13 @@ struct ParseYAMLConfigFlatTests {
         expectParseError("\(name): APP_VALUE", line: 1, reasonContains: "member")
     }
 
-    @Test(arguments: ["Data", "String", "UInt8", "UTF8", "fatalError", "open"])
+    @Test(arguments: [
+        "Data", "String", "UInt8", "UTF8", "fatalError", "open",
+        "salt", "decode", "Foundation", "Hasher", "UInt64", "Int64", "state", "words", "bytes",
+    ])
     func namesTheShimNoLongerCollidesWithAreAllowed(name: String) throws {
-        // The shim spells library symbols module-qualified, so these compile as members
-        // (GeneratedCodeIntegrationTests proves it); `open` is a contextual keyword.
+        // Generated code spells stdlib symbols Swift-qualified and uses local bindings
+        // inside computed getters, so none of these names collide.
         let result = try parseFlat("\(name): APP_VALUE", path: "t.yml")
         #expect(result == [ParsedSecret(name: name, envVar: "APP_VALUE")])
     }

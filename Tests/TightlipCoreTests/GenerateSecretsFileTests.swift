@@ -12,7 +12,7 @@ struct GenerateSecretsFileTests {
         let result = run.generate(processEnvironment: ["TIGHTLIP_GEN_KEY": "v"])
         #expect(result.succeeded)
         #expect(result.lines.isEmpty, "unexpected output: \(result.lines)")
-        #expect(try run.output().contains("static let apiKey: Swift.String"))
+        #expect(try run.output().contains("static var apiKey: Swift.String"))
     }
 
     @Test func reportsEveryMissingVariableThenGuidanceOnce() throws {
@@ -146,7 +146,7 @@ struct GenerateSecretsFileTests {
         #expect(result.succeeded, "output: \(result.lines)")
         let output = try run.output()
         #expect(output.contains("\npublic nonisolated enum Secrets {\n"))
-        #expect(output.contains("\n    public static let apiKey: Swift.String"))
+        #expect(output.contains("\n    public static var apiKey: Swift.String"))
         #expect(try run.decoded("apiKey") == "from-file")
     }
 

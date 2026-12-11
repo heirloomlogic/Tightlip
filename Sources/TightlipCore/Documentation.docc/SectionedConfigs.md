@@ -16,11 +16,11 @@ Each top-level identifier followed by `:` (with no value) is an environment sect
 # Secrets.yml
 staging:
   revenueCatAPIKey: STAGING_REVENUECAT_API_KEY
-  hmacSigningKey:   STAGING_HMAC_KEY
+  telemetryAppID:   STAGING_TELEMETRY_APP_ID
 
 production:
   revenueCatAPIKey: PROD_REVENUECAT_API_KEY
-  hmacSigningKey:   PROD_HMAC_KEY
+  telemetryAppID:   PROD_TELEMETRY_APP_ID
 ```
 
 **All sections must declare the same set of property names.** Mismatched property sets fail at parse time — this prevents a release build from accidentally referencing a property that only exists in staging.
